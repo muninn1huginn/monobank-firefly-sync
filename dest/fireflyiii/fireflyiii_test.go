@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/sudores/firefly-iii-bank-sync/queue"
+	"github.com/muninn1huginn/monobank-firefly-sync/queue"
 )
 
 func init() { zerolog.SetGlobalLevel(zerolog.Disabled) }
@@ -306,5 +306,25 @@ func TestProcessCancelled(t *testing.T) {
 	err := newTestClient(t, srv.URL).Process(ctx, event(-100))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected cancellation, got %v", err)
+	}
+}
+
+func TestMappedBankAccounts(t *testing.T) {
+	inactive := assetAccount("3", "Old", "UAH", "", "fbs.monobank:accOld")
+	off := false
+	inactive.Attributes.Active = &off
+	_, srv := newFakeFirefly(t,
+		assetAccount("1", "Mono", "UAH", "", "fbs.monobank:accUAH"),
+		assetAccount("2", "Cash", "UAH", "", ""),
+		inactive,
+		assetAccount("4", "Dup A", "USD", "", "fbs.monobank:accDup"),
+		assetAccount("5", "Dup B", "USD", "", "fbs.monobank:accDup"),
+	)
+	ids, err := newTestClient(t, srv.URL).MappedBankAccounts(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != "accUAH" {
+		t.Fatalf("got %v, want only the active unambiguous mapping", ids)
 	}
 }

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/sudores/firefly-iii-bank-sync/bank/dto"
-	"github.com/sudores/firefly-iii-bank-sync/queue"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/dto"
+	"github.com/muninn1huginn/monobank-firefly-sync/queue"
 )
 
 func init() { zerolog.SetGlobalLevel(zerolog.Disabled) }

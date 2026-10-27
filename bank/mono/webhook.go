@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
-	"github.com/sudores/firefly-iii-bank-sync/bank/dto"
-	"github.com/sudores/firefly-iii-bank-sync/queue"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/dto"
+	"github.com/muninn1huginn/monobank-firefly-sync/queue"
 )
 
 // WebhookPathPrefix is the path under which the secret webhook endpoint lives

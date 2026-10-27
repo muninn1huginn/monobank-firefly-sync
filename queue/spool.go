@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog/log"
-	"github.com/sudores/firefly-iii-bank-sync/bank/dto"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/dto"
 )
 
 const (

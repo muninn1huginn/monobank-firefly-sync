@@ -1,4 +1,4 @@
-module github.com/sudores/firefly-iii-bank-sync
+module github.com/muninn1huginn/monobank-firefly-sync
 
 go 1.21.0
 

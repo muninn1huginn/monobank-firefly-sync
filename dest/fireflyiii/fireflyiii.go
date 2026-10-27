@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +18,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
-	"github.com/sudores/firefly-iii-bank-sync/bank/dto"
-	"github.com/sudores/firefly-iii-bank-sync/queue"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/dto"
+	"github.com/muninn1huginn/monobank-firefly-sync/queue"
 )
 
 const (
@@ -187,6 +188,24 @@ func (c *Client) resolveAccount(ctx context.Context, bankID string) (mappedAccou
 		return mappedAccount{}, nil, err
 	}
 	return m, c.idx, nil
+}
+
+// MappedBankAccounts returns the bank account ids mapped to active Firefly III
+// accounts. It refreshes the mapping, so new mappings are picked up at once.
+func (c *Client) MappedBankAccounts(ctx context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.refreshLocked(ctx); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(c.idx.byBankID))
+	for id, m := range c.idx.byBankID {
+		if m.Active {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids, nil
 }
 
 func (c *Client) refreshLocked(ctx context.Context) error {

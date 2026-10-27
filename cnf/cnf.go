@@ -6,11 +6,17 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/caarlos0/env"
 )
 
-const minWebhookSecretLen = 32
+const (
+	minWebhookSecretLen = 32
+	// Monobank allows one statement request per minute per token
+	minPollInterval = 5 * time.Minute
+	maxBackfillDays = 365
+)
 
 var webhookSecretRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
@@ -24,6 +30,14 @@ type Cnf struct {
 	// Off by default: registering replaces the webhook configured for the token.
 	RegisterWebhook  bool   `env:"MONO_REGISTER_WEBHOOK" envDefault:"false"`
 	MonobankAPIToken string `env:"MONOBANK_API_TOKEN"`
+
+	// PollInterval is how often account statements are polled; 0 disables polling.
+	// Polling needs MONOBANK_API_TOKEN.
+	PollInterval time.Duration `env:"MONO_POLL_INTERVAL" envDefault:"1h"`
+	// BackfillDays is how much history the first poll of an account imports
+	BackfillDays int `env:"MONO_BACKFILL_DAYS" envDefault:"90"`
+	// PollLookback is re-read on every poll to catch late statement items
+	PollLookback time.Duration `env:"MONO_POLL_LOOKBACK" envDefault:"72h"`
 
 	FFIToken string `env:"FFI_TOKEN"`
 	FFIURL   string `env:"FFI_URL"`
@@ -70,6 +84,15 @@ func (c *Cnf) Validate() error {
 			errs = append(errs, errors.New("FBS_HOST must use https when registering the webhook"))
 		}
 	}
+	if c.PollInterval != 0 && c.PollInterval < minPollInterval {
+		errs = append(errs, fmt.Errorf("MONO_POLL_INTERVAL must be 0 (disabled) or at least %s", minPollInterval))
+	}
+	if c.BackfillDays < 0 || c.BackfillDays > maxBackfillDays {
+		errs = append(errs, fmt.Errorf("MONO_BACKFILL_DAYS must be between 0 and %d", maxBackfillDays))
+	}
+	if c.PollLookback < time.Hour || c.PollLookback > 31*24*time.Hour {
+		errs = append(errs, errors.New("MONO_POLL_LOOKBACK must be between 1h and 744h"))
+	}
 	if c.SpoolDir == "" {
 		errs = append(errs, errors.New("SPOOL_DIR is required"))
 	}
@@ -77,6 +100,11 @@ func (c *Cnf) Validate() error {
 		errs = append(errs, errors.New("SPOOL_MAX_ATTEMPTS and SPOOL_MAX_EVENTS must be positive"))
 	}
 	return errors.Join(errs...)
+}
+
+// PollingEnabled reports whether account statements should be polled
+func (c *Cnf) PollingEnabled() bool {
+	return c.PollInterval > 0 && strings.TrimSpace(c.MonobankAPIToken) != ""
 }
 
 // WebhookURL is the public webhook URL. It contains the secret: never log it.

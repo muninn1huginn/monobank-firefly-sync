@@ -7,19 +7,23 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
-	"github.com/sudores/firefly-iii-bank-sync/bank/mono"
-	"github.com/sudores/firefly-iii-bank-sync/cnf"
-	"github.com/sudores/firefly-iii-bank-sync/dest/fireflyiii"
-	"github.com/sudores/firefly-iii-bank-sync/queue"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/mono"
+	"github.com/muninn1huginn/monobank-firefly-sync/cnf"
+	"github.com/muninn1huginn/monobank-firefly-sync/dest/fireflyiii"
+	"github.com/muninn1huginn/monobank-firefly-sync/queue"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout = 10 * time.Second
+	pollerStateFile = "statement-poller.json"
+)
 
 func main() {
 	log.Logger = zerolog.New(os.Stdout).With().Timestamp().Logger()
@@ -91,10 +95,12 @@ func run() error {
 		close(serveErr)
 	}()
 
+	registered := make(chan struct{})
 	if cfg.RegisterWebhook {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer close(registered)
 			log.Warn().Str("host", cfg.FBSHost).Msg("Registering monobank webhook (replaces the current one)")
 			if err := mono.NewRegistrar(cfg.MonobankAPIToken).Register(ctx, cfg.WebhookURL()); err != nil {
 				log.Error().Err(err).Msg("Monobank webhook registration failed; events will not arrive until it is registered")
@@ -103,7 +109,33 @@ func run() error {
 			log.Info().Msg("Monobank webhook registered")
 		}()
 	} else {
+		close(registered)
 		log.Info().Msg("Webhook registration disabled (MONO_REGISTER_WEBHOOK=false)")
+	}
+
+	if cfg.PollingEnabled() {
+		poller, err := mono.NewPoller(ffi, mono.NewStatementClient(cfg.MonobankAPIToken), spool, mono.PollerOptions{
+			Interval:  cfg.PollInterval,
+			Backfill:  time.Duration(cfg.BackfillDays) * 24 * time.Hour,
+			Lookback:  cfg.PollLookback,
+			StateFile: filepath.Join(cfg.SpoolDir, pollerStateFile),
+		})
+		if err != nil {
+			return err
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Registration and statements share the Monobank rate limit
+			select {
+			case <-ctx.Done():
+				return
+			case <-registered:
+			}
+			poller.Run(ctx)
+		}()
+	} else {
+		log.Info().Msg("Statement polling disabled (needs MONOBANK_API_TOKEN and MONO_POLL_INTERVAL > 0)")
 	}
 
 	var runErr error

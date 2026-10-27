@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/rmg/iso4217"
-	"github.com/sudores/firefly-iii-bank-sync/bank/dto"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/dto"
 )
 
 const (

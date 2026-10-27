@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"github.com/sudores/firefly-iii-bank-sync/dest/fireflyiii"
-	"github.com/sudores/firefly-iii-bank-sync/queue"
+	"github.com/muninn1huginn/monobank-firefly-sync/dest/fireflyiii"
+	"github.com/muninn1huginn/monobank-firefly-sync/queue"
 )
 
 const (

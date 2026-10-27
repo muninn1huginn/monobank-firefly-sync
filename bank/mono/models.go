@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sudores/firefly-iii-bank-sync/bank/dto"
+	"github.com/muninn1huginn/monobank-firefly-sync/bank/dto"
 )
 
 const webhookTypeStatementItem = "StatementItem"
@@ -38,10 +38,18 @@ func (w *WebhookStatementItem) Validate(now time.Time) error {
 	if w.TransactionType != webhookTypeStatementItem {
 		return fmt.Errorf("%w: unsupported event type %q", ErrInvalidPayload, w.TransactionType)
 	}
-	if !idRe.MatchString(w.Data.Account) {
+	return validateStatementItem(w.Data.Account, &w.Data.StatementItem, now)
+}
+
+func (w *WebhookStatementItem) ToTransactionDTO() *dto.TransactionDTO {
+	return statementItemToDTO(w.Data.Account, &w.Data.StatementItem)
+}
+
+// validateStatementItem checks the fields required to build a transaction
+func validateStatementItem(account string, si *StatementItem, now time.Time) error {
+	if !idRe.MatchString(account) {
 		return fmt.Errorf("%w: missing or malformed account id", ErrInvalidPayload)
 	}
-	si := &w.Data.StatementItem
 	if !idRe.MatchString(si.ID) {
 		return fmt.Errorf("%w: missing or malformed transaction id", ErrInvalidPayload)
 	}
@@ -63,10 +71,9 @@ func (w *WebhookStatementItem) Validate(now time.Time) error {
 	return nil
 }
 
-func (w *WebhookStatementItem) ToTransactionDTO() *dto.TransactionDTO {
-	si := &w.Data.StatementItem
+func statementItemToDTO(account string, si *StatementItem) *dto.TransactionDTO {
 	return &dto.TransactionDTO{
-		AccountID: w.Data.Account,
+		AccountID: account,
 		Transaction: dto.TransactionDTOTransaction{
 			ID:              si.ID,
 			Amount:          si.Amount,

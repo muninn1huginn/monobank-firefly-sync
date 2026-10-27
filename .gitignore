@@ -1,41 +1,24 @@
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
+# Build output
 app
-
-# Test binary, built with `go test -c`
+*.exe
 *.test
 
-# Output of the go coverage tool, specifically when used with LiteIDE
+# Coverage
 *.out
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
-go.work
-
-# Environemnt file with variables for test purposes
-
-.env.sec
-.env
-*.bak
-/data/
-
-# From initial GitHub repository .gitignore
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Code coverage profiles and other test artifacts
 coverage.*
-!coverage.go
 *.coverprofile
 profile.cov
+
+# Go workspace
+go.work
 go.work.sum
-# env file
-# Editor/IDE
-# .idea/
-# .vscode/
+
+# Secrets and local data
+.env
+.env.*
+!.env.example
+scripts/.env.sec
+/data/
+
+# Backups
+*.bak

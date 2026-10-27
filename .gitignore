@@ -24,3 +24,18 @@ go.work
 .env
 *.bak
 /data/
+
+# From initial GitHub repository .gitignore
+# If you prefer the allow list template instead of the deny list, see community template:
+# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
+#
+# Code coverage profiles and other test artifacts
+coverage.*
+!coverage.go
+*.coverprofile
+profile.cov
+go.work.sum
+# env file
+# Editor/IDE
+# .idea/
+# .vscode/

@@ -1,15 +1,26 @@
-version: '3'
 services:
   firefly-iii-bank-sync:
     container_name: firefly-iii-bank-sync
-    image: vepl/firefly-iii-bank-sync:latest
+    image: ${FBS_IMAGE:-monobank-firefly-sync:test}
     build:
       context: .
-    environment:
-      - MONOBANK_API_TOKEN="sample_token"
-      - FBS_HOST="host_where_app_is_accessible"
-      - LOG_LEVEL="info"
-      - FFI_TOKEN="Your firefly PAT token"
-      - FFI_URL="Your firefly installation URL"
+    restart: unless-stopped
+    # Secrets live in .env (chmod 600, never committed); see .env.example
+    env_file: .env
+    ports:
+      # Loopback by default; expose through a TLS reverse proxy for Monobank
+      - "${FBS_BIND_ADDRESS:-127.0.0.1}:${FBS_PORT:-3000}:3000"
+    volumes:
+      # Durable spool: events acknowledged to Monobank but not yet in Firefly III
+      - fbs-spool:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
-
+volumes:
+  fbs-spool:

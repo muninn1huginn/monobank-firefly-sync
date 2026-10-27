@@ -1,7 +1,9 @@
-package firelfyiii
+package fireflyiii
 
-var (
-	fireflyiiiAPIPath         string = "/api/v1"
-	fireflyiiiTransactionPath string = "/transactions"
-	fireflyiiiAccountsPath    string = "/accounts"
+const (
+	apiPath          = "/api/v1"
+	transactionsPath = "/transactions"
+	accountsPath     = "/accounts"
+	searchPath       = "/search/transactions"
+	aboutPath        = "/about"
 )

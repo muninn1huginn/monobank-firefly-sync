@@ -1,0 +1,11 @@
+.git
+.drone.yml
+.env
+.env.*
+!.env.example
+scripts/.env.sec
+**/*.bak
+app
+docs
+*.md
+docker-compose.yml

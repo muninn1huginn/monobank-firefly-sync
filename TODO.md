@@ -2,8 +2,10 @@
 
 ## This file describes what should be done to improve app
 
-- Add graceful shutdown of the app. Via adding signals handling
-  and context to send graceful shutdown
-- Add database to store transactions to make things more consistent
-- Add transfers recognition
+- Optional verification of webhook events against the Monobank statement API
+  (rate limited to 1 request per 60s) to protect against a leaked secret
+- Periodic statement backfill to recover events lost while the webhook was
+  disabled by Monobank
+- Transfer recognition for card-to-card transfers (Monobank reports
+  counterIban only for FOP accounts)
 - Add additional sources support

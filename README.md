@@ -1,328 +1,336 @@
 # Monobank → Firefly III Sync
 
-Невеликий сервіс, який отримує транзакції monobank через вебхук і записує їх
-у [Firefly III](https://www.firefly-iii.org/).
+A lightweight service that receives Monobank transactions via webhooks and imports them into [Firefly III](https://www.firefly-iii.org/).
 
-Транзакції надходять двома шляхами:
+Transactions are synchronized through two mechanisms:
 
-- **вебхук**: monobank сам надсилає кожну нову операцію, і вона з'являється
-  у Firefly за кілька секунд;
-- **опитування виписки**: раз на годину сервіс сам забирає виписку
-  прив'язаних рахунків і довантажує все, що пропустив вебхук. Під час
-  першого запуску він так само імпортує історію (за замовчуванням 90 днів).
+- **Webhook:** Monobank sends new transactions directly. They usually appear in Firefly III within seconds.
+- **Statement polling:** Every hour, the service fetches statements for linked accounts and imports any missed transactions. On first run, it also imports historical data (90 days by default).
 
-Обидва шляхи складають події в чергу на диску, звідки вони потрапляють у
-Firefly III з повторними спробами і без дублікатів.
+Both mechanisms use a persistent disk-based queue with automatic retries and duplicate protection.
 
-```
-monobank ──вебхук (HTTPS)──▶ reverse proxy / Cloudflare Tunnel ──▶ сервіс :3000 ─┐
-monobank ◀──виписка (щогодини)──────────────────────────────────── сервіс ───────┤
-                                                                  /data/spool ◀──┘──▶ Firefly III API
+```text
+monobank ──webhook (HTTPS)──▶ reverse proxy / Cloudflare Tunnel ──▶ service :3000 ─┐
+monobank ◀──statement polling────────────────────────────────────── service ──────┤
+                                                                  /data/spool ◀───┘──▶ Firefly III API
 ```
 
-Вебхук необов'язковий. Без публічної адреси сервіс працює лише на
-опитуванні, і тоді транзакції з'являються із затримкою до години.
+The webhook is optional. Without a public HTTPS endpoint, the service relies on polling, meaning transactions may take up to one hour to appear.
 
-## Що потрібно
+## Requirements
 
-- Firefly III із доступом до API. Він може бути доступний лише з локальної
-  мережі: до нього звертається тільки сервіс.
-- Docker і Docker Compose.
-- Для вебхука (необов'язково): публічна HTTPS-адреса, через яку monobank
-  достукається до сервісу. Найпростіше: Cloudflare Tunnel (див.
-  [крок 5](#5-публічна-https-адреса)).
+- Firefly III with API access. It can remain accessible only within your local network.
+- Docker and Docker Compose.
+- For webhooks (optional): a public HTTPS endpoint reachable by Monobank. Cloudflare Tunnel is the recommended option.
 
-## Встановлення
+## Installation
 
-### 1. Токен Firefly III (Personal Access Token)
+### 1. Create a Firefly III API token
 
-1. Увійди у Firefly III.
-2. **Options → Profile → OAuth**.
-3. У розділі **Personal Access Tokens** натисни **Create New Token**.
-4. Дай йому зрозумілу назву та натисни **Create**.
-5. Скопіюй токен. Він дуже довгий, і повторно його не покажуть.
+1. Log in to Firefly III.
+2. Go to **Options → Profile → OAuth**.
+3. Under **Personal Access Tokens**, select **Create New Token**.
+4. Give the token a name and create it.
+5. Copy and securely store the token. It will not be displayed again.
 
-![Крок 1](docs/img/ffi-pat1.png)
-![Крок 2](docs/img/ffi-pat2.png)
-![Крок 3](docs/img/ffi-pat3.png)
+### 2. Get a Monobank API token
 
-### 2. Токен monobank
+1. Open <https://api.monobank.ua>.
+2. Authenticate by scanning the QR code in the Monobank app.
+3. Copy and securely store the generated token.
 
-1. Відкрий <https://api.monobank.ua>.
-2. Авторизуйся, відсканувавши QR-код у застосунку monobank.
-3. Скопіюй виданий токен і збережи його в надійному місці.
+### 3. Link Monobank accounts to Firefly III
 
-### 3. Прив'язка рахунків monobank до Firefly III
-
-Дізнатися ідентифікатори рахунків monobank можна так:
+Retrieve your Monobank account IDs:
 
 ```sh
 curl -s -H "X-Token: <MONOBANK_API_TOKEN>" https://api.monobank.ua/personal/client-info
 ```
 
-У відповіді в масиві `accounts` є `id`, `currencyCode`, `iban` і `maskedPan`
-кожного рахунку.
+The response contains each account's `id`, `currencyCode`, `iban`, and `maskedPan`.
 
-Для кожного рахунку, який треба синхронізувати, додай у **нотатки (notes)**
-відповідного *asset*-рахунку Firefly III окремий рядок:
+For every account you want to synchronize, add the following line to the **notes** field of its corresponding Firefly III asset account:
 
-```
+```text
 fbs.monobank:<MONOBANK_ACCOUNT_ID>
 ```
 
-Правила:
+Important:
 
-- рядок має стояти окремо, без іншого тексту;
-- один рахунок Firefly прив'язується до одного рахунку monobank. Якщо той самий
-  рахунок monobank прив'язаний до кількох рахунків Firefly, сервіс вважає
-  прив'язку неоднозначною і не доставляє події цього рахунку;
-- валюта рахунку Firefly має збігатися з валютою рахунку monobank;
-- вкажи у рахунку Firefly **IBAN**, щоб працювало розпізнавання переказів
-  (див. [Як це працює](#як-це-працює)).
+- The identifier must be on a separate line.
+- Each Monobank account must be linked to exactly one Firefly III account. Ambiguous mappings are skipped.
+- Account currencies must match.
+- Add the account's **IBAN** in Firefly III to enable transfer detection.
 
-Опитування забирає виписку лише прив'язаних рахунків. Нові прив'язки
-сервіс підхоплює без перезапуску. Перше опитування нового рахунку
-імпортує його історію. Події рахунків без
-прив'язки (або з неоднозначною прив'язкою) повторюються, як звичайні
-невдалі доставки. Після вичерпання спроб вони потрапляють у
-`/data/spool/failed/`. Тож якщо прив'язку додано протягом ≈1,5 год,
-подія доставиться сама.
+Polling only processes linked accounts. New mappings are detected automatically without restarting the service. The first poll imports the account's historical transactions.
 
-### 4. Налаштування та запуск сервісу
+Unlinked or ambiguously linked events are retried like other failed deliveries. After all attempts are exhausted, they are moved to `/data/spool/failed/`. Adding the correct mapping within approximately 1.5 hours allows automatic delivery.
+
+### 4. Configure and start the service
 
 ```sh
 cp .env.example .env && chmod 600 .env
-openssl rand -hex 32   # згенеруй WEBHOOK_SECRET
-nano .env              # заповни значення (без лапок)
+openssl rand -hex 32   # Generate WEBHOOK_SECRET
+nano .env              # Configure the variables (no quotes)
 docker compose build && docker compose up -d
 docker compose logs -f
 ```
 
-У логах має з'явитися `Firefly III connection verified`, `Listening` і
-`Monobank statement polling started`. Під час першого запуску для кожного
-рахунку буде `Importing statement history`, а потім `Statement items queued`.
-monobank дозволяє 1 запит виписки на хвилину, тому імпорт 90 днів займає
-близько 3–4 хвилин на рахунок.
-Сервіс слухає `127.0.0.1:3000`, тобто доступний лише на самому сервері.
-Назовні його відкриває reverse proxy або тунель.
+Check the logs for:
 
-Перевірка:
+- `Firefly III connection verified`
+- `Listening`
+- `Monobank statement polling started`
+
+On first startup, each linked account should show `Importing statement history`, followed by `Statement items queued`.
+
+Monobank allows one statement request per minute, so importing 90 days of history takes approximately 3–4 minutes per account.
+
+The service listens on `127.0.0.1:3000` and is accessible only from the host. Use a reverse proxy or tunnel to expose the webhook endpoint.
+
+Health checks:
 
 ```sh
-curl -s http://127.0.0.1:3000/healthz                    # 200
+curl -s http://127.0.0.1:3000/healthz
 curl -s -o /dev/null -w '%{http_code}\n' \
-  http://127.0.0.1:3000/webhook/<WEBHOOK_SECRET>         # 200
+  http://127.0.0.1:3000/webhook/<WEBHOOK_SECRET>
 ```
 
-### 5. Публічна HTTPS-адреса
+Both should return HTTP 200.
 
-Цей і наступний кроки потрібні лише для вебхука. Якщо затримки до години
-достатньо, їх можна пропустити: опитування виписки працює без публічної
-адреси.
+### 5. Configure a public HTTPS endpoint
 
-monobank має бачити `https://<FBS_HOST>/webhook/<WEBHOOK_SECRET>`. Публікувати
-потрібно лише цей сервіс. Firefly III відкривати в інтернет не треба.
+This step is required only for webhooks. Skip it if hourly synchronization is sufficient.
 
-#### Варіант A: Cloudflare Tunnel (рекомендовано)
+Monobank must be able to reach:
 
-Цей варіант не потребує білої IP-адреси чи прокидання портів. Домен має
-обслуговуватися Cloudflare.
+```text
+https://<FBS_HOST>/webhook/<WEBHOOK_SECRET>
+```
 
-1. **Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel →
-   Cloudflared**, наприклад з назвою `mono-sync`.
-2. На кроці встановлення обери **Docker** і скопіюй усе, що стоїть після
-   `--token` у запропонованій команді. Це довгий рядок, що починається з `eyJ`.
-   Не плутай токен з Tunnel ID (UUID).
-3. Відкрий тунель → **Routes → Add route → Published application**:
-   - **Subdomain:** наприклад `mono-sync`. Не залишай поле порожнім, інакше
-     маршрут піде на кореневий домен;
-   - **Domain:** твій домен;
-   - **Path:** порожньо;
-   - **Service:** `http://127.0.0.1:3000`.
-4. Запусти `cloudflared` поруч із сервісом в окремій теці, наприклад
-   `../cloudflared/`:
+Only this service needs to be publicly accessible. Do not expose Firefly III to the internet.
 
-   `.env` (`chmod 600`):
+#### Option A: Cloudflare Tunnel (recommended)
 
-   ```
-   TUNNEL_TOKEN=eyJ...
-   ```
+No public IP address or port forwarding is required. Your domain must be managed by Cloudflare.
 
-   `docker-compose.yml`:
+1. Go to **Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel → Cloudflared**. Name it, for example, `mono-sync`.
+2. Select **Docker** and copy the token after `--token` in the installation command. It starts with `eyJ`. Do not confuse it with the Tunnel ID (UUID).
+3. Open the tunnel and select **Routes → Add route → Published application**:
+   - **Subdomain:** e.g. `mono-sync`
+   - **Domain:** your domain
+   - **Path:** leave empty
+   - **Service:** `http://127.0.0.1:3000`
+4. Run `cloudflared` alongside the service, for example in `../cloudflared/`.
 
-   ```yaml
-   services:
-     cloudflared:
-       container_name: cloudflared-mono-sync
-       image: cloudflare/cloudflared:latest
-       command: tunnel --no-autoupdate run
-       env_file: .env
-       network_mode: host   # щоб бачити 127.0.0.1:3000
-       restart: unless-stopped
-       read_only: true
-       cap_drop: [ALL]
-       security_opt: [no-new-privileges:true]
-   ```
-
-   ```sh
-   docker compose up -d
-   docker logs cloudflared-mono-sync   # 4× "Registered tunnel connection"
-   ```
-
-5. Перевір ззовні:
-
-   ```sh
-   curl -s -o /dev/null -w '%{http_code}\n' https://mono-sync.example.com/webhook/<WEBHOOK_SECRET>  # 200
-   curl -s -o /dev/null -w '%{http_code}\n' https://mono-sync.example.com/                          # 404
-   ```
-
-#### Варіант B: власний reverse proxy
-
-Будь-який nginx, Caddy або Traefik з валідним TLS-сертифікатом, що
-проксіює запити на `http://127.0.0.1:3000`. Можна проксіювати тільки
-`/webhook/`.
-
-### 6. Реєстрація вебхука в monobank
-
-Вебхук реєструється один раз:
-
-1. У `.env` задай `FBS_HOST=https://<твій домен>` і `MONO_REGISTER_WEBHOOK=true`.
-2. `docker compose up -d --force-recreate`
-3. Дочекайся в логах `Monobank webhook registered`.
-4. Поверни `MONO_REGISTER_WEBHOOK=false` і знову виконай
-   `docker compose up -d --force-recreate`.
-
-> Реєстрація **замінює** вебхук, уже встановлений для цього токена monobank.
-
-Перевірити поточний вебхук можна полем `webHookUrl` у відповіді
-`/personal/client-info`.
-
-Для перевірки всього ланцюжка зроби невелику покупку карткою: за кілька
-секунд транзакція має з'явитися у Firefly III.
-
-## Як це працює
-
-- **Опитування виписки.** Кожні `MONO_POLL_INTERVAL` (1 год) сервіс читає
-  виписку кожного прив'язаного рахунку за останні `MONO_POLL_LOOKBACK`
-  (72 год) від попереднього опитування. Під час першого опитування рахунку
-  він читає `MONO_BACKFILL_DAYS` (90 днів) частинами по 31 день. Прогрес і
-  id вже поставлених у чергу операцій зберігаються в
-  `/data/spool/statement-poller.json`, тож після перезапуску сервіс
-  продовжує з того самого місця. Щоб імпортувати історію заново, зупини
-  сервіс і видали цей файл. Події, що вже прийшли через вебхук, у Firefly
-  не дублюються: спрацьовує перевірка `external_id`.
-- **Прийом подій.** monobank перевіряє адресу GET-запитом (сервіс відповідає
-  200) і надсилає події POST-запитами. Банк чекає відповіді 5 с, повторює
-  через 60 с і 600 с, а після третьої невдачі **вимикає вебхук**. Тому
-  сервіс записує кожну подію на диск з fsync (`/data/spool`) і одразу
-  відповідає банку. Доставкою у Firefly III займається окремий воркер.
-- **Повторні спроби.** Невдалі доставки повторюються з експоненційною
-  затримкою від 5 с до 15 хв. Кількість спроб задає `SPOOL_MAX_ATTEMPTS`
-  (за замовчуванням 12, це ≈1,5 год). Події з постійною помилкою або
-  вичерпаними спробами потрапляють у `/data/spool/failed/*.json` разом з
-  останньою помилкою. Щоб повторити їх, перемісти файли в
-  `/data/spool/pending/` і перезапусти сервіс.
-- **Захист від переповнення.** Якщо подій у `pending` + `failed` більше,
-  ніж `SPOOL_MAX_EVENTS`, вебхук відповідає 503, і monobank повторить
-  спробу пізніше.
-- **Ідемпотентність.** `external_id` транзакції має вигляд
-  `<id рахунку>:<id транзакції>`. Перед створенням сервіс шукає
-  `external_id_is:"…"`. Запит на створення також встановлює
-  `error_if_duplicate_hash`, а відповідь `Duplicate of transaction #N`
-  вважається успіхом. Так повторні доставки та втрачені відповіді не
-  створюють дублікатів.
-- **Типи транзакцій:**
-  - від'ємна сума — **витрата** (withdrawal). Отримувачем стає назва
-    контрагента або опис операції, а якщо їх немає, то cash-рахунок Firefly;
-  - додатна сума — **надходження** (deposit);
-  - якщо `counterIban` збігається з IBAN іншого прив'язаного asset-рахунку
-    в тій самій валюті, то вихідна операція стає **переказом** (transfer),
-    а вхідна пропускається;
-  - нульові суми пропускаються;
-  - для операцій в іноземній валюті заповнюються `foreign_amount` та
-    `foreign_currency_code`.
-
-## Безпека
-
-- monobank не підписує вебхуки особистого API. Єдиний захист — довгий
-  секретний шлях. Тримай `WEBHOOK_SECRET` як пароль. Якщо він витік,
-  згенеруй новий і **заново зареєструй вебхук**. Сервіс ніколи не пише
-  секрет у лог.
-- На будь-який шлях, окрім `/webhook/<WEBHOOK_SECRET>` і `/healthz`, сервіс
-  відповідає 404.
-- `.env` містить PAT Firefly і токен monobank, а `.env` для cloudflared
-  містить токен тунелю. Не коміть їх (вони в `.gitignore`), тримай з
-  правами `600`. Якщо токен засвітився, перевипусти його: у Firefly створи
-  новий PAT і видали старий, у monobank отримай новий токен, у Cloudflare
-  натисни **Refresh token** у налаштуваннях тунелю.
-- Контейнер працює від непривілейованого користувача з read-only файловою
-  системою, без capabilities і з `no-new-privileges`.
-
-## Обмеження
-
-- Перекази між власними картками не розпізнаються як transfer: monobank
-  надає `counterIban` лише для рахунків ФОП. Такі перекази з'являться як
-  витрата й надходження.
-- Холди (`hold: true`) записуються з авторизованою сумою. Подальші зміни при
-  фінальному списанні не відстежуються. Повернення приходять окремими
-  надходженнями.
-- Перевірка дублікатів за хешем у Firefly III враховує й видалені
-  транзакції.
-- Історія імпортується максимум за 365 днів (`MONO_BACKFILL_DAYS`).
-- Якщо сервіс або тунель недоступні довше ~11 хв, monobank вимикає вебхук.
-  Пропущені події довантажить опитування, але щоб знову отримувати їх
-  миттєво, вебхук треба зареєструвати заново (див.
-  [крок 6](#6-реєстрація-вебхука-в-monobank)). Перевірити його можна полем
-  `webHookUrl` у `/personal/client-info`.
-- Опитування не помічає операцій, які з'явилися у виписці пізніше, ніж
-  через `MONO_POLL_LOOKBACK` після своєї дати.
-
-## Обслуговування
+Create `.env` and secure it:
 
 ```sh
-docker compose logs -f firefly-iii-bank-sync           # логи
-docker compose ps                                      # стан і health-check
-docker compose build && docker compose up -d           # оновлення після git pull
-docker compose exec firefly-iii-bank-sync ls /data/spool/failed   # невдалі події
+chmod 600 .env
 ```
 
-Spool зберігається в томі `fbs-spool`, тому переживає перезапуски та
-перезбирання образу.
+```env
+TUNNEL_TOKEN=eyJ...
+```
 
-## Змінні оточення
+Create `docker-compose.yml`:
 
-| Змінна | Опис | За замовчуванням |
+```yaml
+services:
+  cloudflared:
+    container_name: cloudflared-mono-sync
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run
+    env_file: .env
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+```
+
+Start the tunnel:
+
+```sh
+docker compose up -d
+docker logs cloudflared-mono-sync
+```
+
+The logs should show four `Registered tunnel connection` messages.
+
+Verify external access:
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' https://mono-sync.example.com/webhook/<WEBHOOK_SECRET>
+curl -s -o /dev/null -w '%{http_code}\n' https://mono-sync.example.com/
+```
+
+The webhook endpoint should return 200, while the root URL should return 404.
+
+#### Option B: Reverse proxy
+
+Use Nginx, Caddy, or Traefik with a valid TLS certificate to proxy requests to `http://127.0.0.1:3000`. You can expose only the `/webhook/` path.
+
+### 6. Register the Monobank webhook
+
+Webhook registration is a one-time operation:
+
+1. Set `FBS_HOST=https://<your-domain>` and `MONO_REGISTER_WEBHOOK=true` in `.env`.
+2. Recreate the container:
+
+```sh
+docker compose up -d --force-recreate
+```
+
+3. Wait for `Monobank webhook registered` in the logs.
+4. Set `MONO_REGISTER_WEBHOOK=false` and recreate the container again.
+
+> **Warning:** Registering a webhook replaces the existing webhook configured for this Monobank token.
+
+You can verify the current webhook URL using the `webHookUrl` field in the `/personal/client-info` response.
+
+To test the complete flow, make a small card payment. The transaction should appear in Firefly III within seconds.
+
+## How it works
+
+### Statement polling
+
+Every `MONO_POLL_INTERVAL` (one hour by default), the service fetches statements for linked accounts, covering the previous `MONO_POLL_LOOKBACK` period (72 hours by default).
+
+On the first run, it imports `MONO_BACKFILL_DAYS` of history (90 days by default), in chunks of up to 31 days.
+
+Polling progress and queued transaction IDs are stored in:
+
+```text
+/data/spool/statement-poller.json
+```
+
+After a restart, polling resumes from the saved state. To re-import history, stop the service and delete this file.
+
+Transactions already received through webhooks are not duplicated because the service checks `external_id`.
+
+### Webhook processing
+
+Monobank verifies the endpoint with a GET request, which receives HTTP 200. Transaction events arrive through POST requests.
+
+Monobank expects a response within 5 seconds and retries failed requests after 60 and 600 seconds. After three unsuccessful attempts, it disables the webhook.
+
+To prevent data loss, the service writes incoming events to disk using `fsync` and immediately acknowledges them. A separate worker handles delivery to Firefly III.
+
+### Retry mechanism
+
+Failed deliveries are retried with exponential backoff, from 5 seconds up to 15 minutes.
+
+The maximum number of attempts is controlled by `SPOOL_MAX_ATTEMPTS` (12 by default, approximately 1.5 hours).
+
+Events with permanent errors or exhausted retries are moved to:
+
+```text
+/data/spool/failed/*.json
+```
+
+Each file contains the last error. To retry an event, move its file to `/data/spool/pending/` and restart the service.
+
+### Queue protection
+
+If the combined number of pending and failed events exceeds `SPOOL_MAX_EVENTS`, the webhook returns HTTP 503. Monobank can then retry the request.
+
+### Duplicate protection
+
+Each transaction receives an `external_id` in this format:
+
+```text
+<account_id>:<transaction_id>
+```
+
+Before creating a transaction, the service checks for an existing `external_id`. It also uses Firefly III's `error_if_duplicate_hash` protection.
+
+A response such as `Duplicate of transaction #N` is treated as a successful delivery.
+
+### Transaction mapping
+
+| Monobank transaction | Firefly III transaction |
+|---|---|
+| Negative amount | Expense (withdrawal) |
+| Positive amount | Income (deposit) |
+| Zero amount | Ignored |
+| Matching `counterIban` | Transfer |
+| Foreign currency | Includes `foreign_amount` and `foreign_currency_code` |
+
+For expenses, the payee is taken from the counterparty name or transaction description. If neither is available, the Firefly III cash account is used.
+
+Transfers are detected when `counterIban` matches the IBAN of another linked asset account in the same currency. The outgoing transaction becomes a transfer, and the corresponding incoming transaction is skipped.
+
+## Security
+
+- Monobank's personal API does not sign webhooks. The long, secret webhook URL is the primary protection. Treat `WEBHOOK_SECRET` like a password.
+- If the webhook secret is compromised, generate a new one and register the webhook again. The service never logs the secret.
+- All paths except `/webhook/<WEBHOOK_SECRET>` and `/healthz` return 404.
+- The main `.env` contains the Firefly III PAT and Monobank token. The Cloudflare Tunnel `.env` contains the tunnel token. Never commit these files; they are included in `.gitignore`.
+- Set `.env` permissions to `600`.
+- If a token is exposed, rotate it:
+  - **Firefly III:** create a new PAT and revoke the old one.
+  - **Monobank:** obtain a new API token.
+  - **Cloudflare:** use **Refresh token** in the tunnel settings.
+- The container runs as an unprivileged user with a read-only filesystem, no Linux capabilities, and `no-new-privileges`.
+
+## Limitations
+
+- Transfers between personal Monobank cards are not detected as transfers because Monobank provides `counterIban` only for FOP accounts. They appear as an expense and an income.
+- Transactions with `hold: true` are imported using their authorized amount. Subsequent changes during final settlement are not tracked.
+- Refunds are imported as separate income transactions.
+- Firefly III's hash-based duplicate detection also considers deleted transactions.
+- Historical imports are limited to 365 days (`MONO_BACKFILL_DAYS`).
+- If the service or tunnel is unavailable for more than approximately 11 minutes, Monobank disables the webhook. Polling can recover missed transactions, but the webhook must be registered again to restore real-time delivery.
+- Polling may miss transactions that appear in the statement later than `MONO_POLL_LOOKBACK` after their transaction date.
+
+You can check whether the webhook is active using the `webHookUrl` field in `/personal/client-info`.
+
+## Maintenance
+
+```sh
+docker compose logs -f firefly-iii-bank-sync
+docker compose ps
+docker compose build && docker compose up -d
+docker compose exec firefly-iii-bank-sync ls /data/spool/failed
+```
+
+The spool is stored in the `fbs-spool` volume, so queued events survive container restarts and image rebuilds.
+
+## Environment variables
+
+| Variable | Description | Default |
 |---|---|---|
-| `FFI_URL` | Базова адреса Firefly III, `http[s]://host[:port]`, без `/api/v1` | — (обов'язкова) |
-| `FFI_TOKEN` | Personal Access Token Firefly III (крок 1) | — (обов'язкова) |
-| `WEBHOOK_SECRET` | Секретний сегмент шляху вебхука, ≥ 32 символи `[A-Za-z0-9_-]` | — (обов'язкова) |
-| `MONO_REGISTER_WEBHOOK` | Зареєструвати вебхук під час запуску | `false` |
-| `FBS_HOST` | Публічна `https://` адреса сервісу (для реєстрації) | — |
-| `MONOBANK_API_TOKEN` | Токен monobank (для реєстрації вебхука та опитування) | — |
-| `MONO_POLL_INTERVAL` | Інтервал опитування виписки, ≥ `5m`. `0` вимикає опитування | `1h` |
-| `MONO_BACKFILL_DAYS` | Скільки днів історії імпортує перше опитування рахунку (0–365) | `90` |
-| `MONO_POLL_LOOKBACK` | Скільки часу перечитується від попереднього опитування (`1h`–`744h`) | `72h` |
+| `FFI_URL` | Firefly III base URL (`http[s]://host[:port]`), without `/api/v1` | Required |
+| `FFI_TOKEN` | Firefly III Personal Access Token | Required |
+| `WEBHOOK_SECRET` | Secret webhook URL segment, at least 32 characters (`[A-Za-z0-9_-]`) | Required |
+| `MONO_REGISTER_WEBHOOK` | Register webhook on startup | `false` |
+| `FBS_HOST` | Public HTTPS service URL (for webhook registration) | — |
+| `MONOBANK_API_TOKEN` | Monobank API token | — |
+| `MONO_POLL_INTERVAL` | Statement polling interval; minimum `5m`. Set to `0` to disable | `1h` |
+| `MONO_BACKFILL_DAYS` | Historical import period on first poll (0–365 days) | `90` |
+| `MONO_POLL_LOOKBACK` | Lookback period from the previous poll (`1h`–`744h`) | `72h` |
 | `LOG_LEVEL` | `trace`, `debug`, `info`, `warn`, `error` | `info` |
-| `LISTEN_ADDRESS` | Адреса прослуховування. Health-check у Docker розрахований на `:3000` | `:3000` |
-| `SPOOL_DIR` | Тека spool | `/data/spool` |
-| `SPOOL_MAX_ATTEMPTS` | Кількість спроб доставки однієї події | `12` |
-| `SPOOL_MAX_EVENTS` | Ліміт подій у `pending` + `failed`, понад який вебхук відповідає 503 | `10000` |
+| `LISTEN_ADDRESS` | Listening address. Docker health check expects `:3000` | `:3000` |
+| `SPOOL_DIR` | Spool directory | `/data/spool` |
+| `SPOOL_MAX_ATTEMPTS` | Maximum delivery attempts per event | `12` |
+| `SPOOL_MAX_EVENTS` | Maximum combined number of pending and failed events before returning HTTP 503 | `10000` |
 
-Змінні для `docker compose` (необов'язкові, читаються з оточення або `.env`):
+Optional Docker Compose variables (read from the environment or `.env`):
 
-| Змінна | Опис | За замовчуванням |
+| Variable | Description | Default |
 |---|---|---|
-| `FBS_IMAGE` | Назва образу | `monobank-firefly-sync:test` |
-| `FBS_BIND_ADDRESS` | IP хоста, на якому відкривається порт | `127.0.0.1` |
-| `FBS_PORT` | Порт на хості | `3000` |
+| `FBS_IMAGE` | Docker image name | `monobank-firefly-sync:test` |
+| `FBS_BIND_ADDRESS` | Host IP address to bind the port to | `127.0.0.1` |
+| `FBS_PORT` | Host port | `3000` |
 
-## Розробка
+## Development
 
 ```sh
 make test     # go test
 make vet      # go vet
 make fmt      # gofmt
-make docker   # збірка образу
+make docker   # build Docker image
 ```
 
-Під час збірки Docker-образу також запускаються `go vet` і тести.
+Docker image builds also run `go vet` and the test suite.
